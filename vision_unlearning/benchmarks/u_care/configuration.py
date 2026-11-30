@@ -92,6 +92,7 @@ def entity_domain(entity: str) -> type_domain:
 
 
 ANSWER_SET_SEEDS: List[int] = [188, 288, 588, 688, 888]
+U_CARE_REMOTE_REPOSITORY_NAME = "vision-unlearning/u-care"
 PUBLISHED_UCE_FID: float = 182.01
 FID_ABSOLUTE_TOLERANCE: float = 1.0
 FID_PROTOCOL_VERSION: str = "issue.md-v1"
