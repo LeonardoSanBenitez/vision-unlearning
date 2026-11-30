@@ -12,6 +12,7 @@ import vision_unlearning.benchmarks.u_care.generated_dataset as generated_datase
 import vision_unlearning.benchmarks.u_care.metadata as metadata_mod
 import vision_unlearning.benchmarks.u_care.result_templates as result_templates_mod
 import vision_unlearning.benchmarks.u_care.stage4_contract as stage4_contract_mod
+import vision_unlearning.benchmarks.u_care.stage4_preflight as stage4_preflight_mod
 from vision_unlearning.benchmarks.u_care.pipeline_06_compute_interference_per_pair import (
     receiver_image_filenames,
 )
@@ -300,3 +301,84 @@ class TestStage4Contract:
         assert "Total runtime seconds" in cfg.ME_REGISTRY
         assert "Median runtime seconds" in cfg.ME_REGISTRY
         assert "Storage GB" in cfg.ME_REGISTRY
+
+
+class TestStage4Preflight:
+    @staticmethod
+    def _write_complete_artifacts(folder: Any) -> None:
+        metadata = [
+            {"name": name, "index": index, "domain": cfg.entity_domain(name), "unlearnable": cfg.is_unlearnable(name)}
+            for index, name in enumerate(cfg.ENTITIES)
+        ]
+        (folder / "metadata_filtered.json").write_text(json.dumps(metadata), encoding="utf-8")
+
+        baseline = {
+            name: {"accuracy": 0.98 if name != "Seed_Images" else 0.02, "target_probability": 0.5}
+            for name in cfg.ENTITIES
+        }
+        (folder / "accuracies_original.json").write_text(json.dumps(baseline), encoding="utf-8")
+
+        entity_rows = []
+        for emitter in cfg.UNLEARNABLE_ENTITIES:
+            pair = {}
+            for receiver in cfg.ENTITIES:
+                pair[receiver] = {
+                    "accuracy": 0.25 if receiver == emitter else 0.75,
+                    "accuracy_diff": 0.0,
+                    "target_probability": 0.5,
+                    "target_probability_diff": 0.0,
+                }
+            (folder / f"interferences_caused_by_{emitter}_uce_sd_style50.json").write_text(
+                json.dumps(pair), encoding="utf-8"
+            )
+            aggregates = stage4_preflight_mod.aggregate_entity_metrics(emitter, pair)
+            entity_rows.append({
+                "name": emitter,
+                "index": cfg.ENTITIES.index(emitter),
+                "domain": cfg.entity_domain(emitter),
+                "unlearnable": True,
+                "metric_uce_Unlearning accuracy": aggregates["Unlearning accuracy"],
+                "metric_uce_In domain retain accuracy": aggregates["In domain retain accuracy"],
+                "metric_uce_Cross domain retain accuracy": aggregates["Cross domain retain accuracy"],
+            })
+        (folder / "interference_per_entity_sd_style50.json").write_text(json.dumps(entity_rows), encoding="utf-8")
+
+    def test_preflight_accepts_complete_metadata_and_pair_artifacts(self, tmp_path: Any) -> None:
+        self._write_complete_artifacts(tmp_path)
+        report = stage4_preflight_mod.preflight_stage4(
+            base_folder=str(tmp_path), check_answer_sets=False
+        )
+        assert report["ok"] is True
+        assert report["present_emitters"] == 70
+        assert report["expected_receivers"] == 71
+
+    def test_preflight_reports_missing_emitter_and_mutates_nothing(self, tmp_path: Any) -> None:
+        self._write_complete_artifacts(tmp_path)
+        missing = tmp_path / "interferences_caused_by_Van_Gogh_uce_sd_style50.json"
+        missing.unlink()
+        before = sorted(path.name for path in tmp_path.iterdir())
+        report = stage4_preflight_mod.preflight_stage4(
+            base_folder=str(tmp_path), check_answer_sets=False
+        )
+        after = sorted(path.name for path in tmp_path.iterdir())
+        assert report["ok"] is False
+        assert "Van_Gogh" in report["missing_emitters"]
+        assert before == after
+
+    def test_preflight_recomputes_entity_aggregates(self) -> None:
+        pair = {
+            receiver: {
+                "accuracy": 0.25 if receiver == "Van_Gogh" else 0.75
+            }
+            for receiver in cfg.ENTITIES
+        }
+        result = stage4_preflight_mod.aggregate_entity_metrics("Van_Gogh", pair)
+        assert result["Unlearning accuracy"] == pytest.approx(0.75)
+
+    def test_preflight_reports_distinct_baseline_style_means(self, tmp_path: Any) -> None:
+        self._write_complete_artifacts(tmp_path)
+        report = stage4_preflight_mod.preflight_stage4(
+            base_folder=str(tmp_path), check_answer_sets=False
+        )
+        assert report["baseline_summary"]["all_51_style_receivers_mean"] == pytest.approx(0.9602)
+        assert report["baseline_summary"]["50_unlearnable_styles_mean"] == pytest.approx(0.98)
