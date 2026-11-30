@@ -21,8 +21,14 @@ type_me = Literal[
     "In domain retain accuracy",
     "Cross domain retain accuracy",
     "Frechet inception distance",
+    "FID combining 5 seeds",
+    "FID averaging 5 seeds",
     "Runtime seconds",
+    "Mean runtime seconds",
+    "Total runtime seconds",
+    "Median runtime seconds",
     "Peak memory bytes",
+    "Storage GB",
 ]
 
 # Copy the four lists VERBATIM from their const.py, order included. The classifier was
@@ -86,7 +92,12 @@ def entity_domain(entity: str) -> type_domain:
 
 
 ANSWER_SET_SEEDS: List[int] = [188, 288, 588, 688, 888]
-U_CARE_REMOTE_REPOSITORY_NAME = "vision-unlearning/u-care"
+PUBLISHED_UCE_FID: float = 182.01
+FID_ABSOLUTE_TOLERANCE: float = 1.0
+FID_PROTOCOL_VERSION: str = "issue.md-v1"
+MATRIX_METRIC: type_mp = "accuracy"
+STORAGE_SCOPE: str = "full UCE-unlearned UNet weights"
+STORAGE_UNIT: str = "GB"
 
 
 def model_segment(model: type_model) -> str:
@@ -120,10 +131,22 @@ ME_REGISTRY: Dict[type_me, MetricWithDirectionSpec] = {
         name="Cross domain retain accuracy", name_pretty="Cross-domain retain accuracy", direction="↑"),
     "Frechet inception distance": MetricWithDirectionSpec(
         name="Frechet inception distance", name_pretty="Frechet inception distance", direction="↓"),
+    "FID combining 5 seeds": MetricWithDirectionSpec(
+        name="FID combining 5 seeds", name_pretty="FID (5 seeds combined)", direction="↓"),
+    "FID averaging 5 seeds": MetricWithDirectionSpec(
+        name="FID averaging 5 seeds", name_pretty="FID (mean of 5 seed FIDs)", direction="↓"),
     "Runtime seconds": MetricWithDirectionSpec(
         name="Runtime seconds", name_pretty="Runtime (seconds)", direction="↓"),
+    "Mean runtime seconds": MetricWithDirectionSpec(
+        name="Mean runtime seconds", name_pretty="Mean runtime (seconds)", direction="↓"),
+    "Total runtime seconds": MetricWithDirectionSpec(
+        name="Total runtime seconds", name_pretty="Total runtime (seconds)", direction="↓"),
+    "Median runtime seconds": MetricWithDirectionSpec(
+        name="Median runtime seconds", name_pretty="Median runtime (seconds)", direction="↓"),
     "Peak memory bytes": MetricWithDirectionSpec(
         name="Peak memory bytes", name_pretty="Peak memory (bytes)", direction="↓"),
+    "Storage GB": MetricWithDirectionSpec(
+        name="Storage GB", name_pretty="Storage (GB)", direction="↓"),
 }
 
 ALGORITHM_REGISTRY: Dict[type_unlearning_algorithm, UnlearningAlgorithmSpec] = {

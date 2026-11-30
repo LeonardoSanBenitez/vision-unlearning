@@ -11,6 +11,7 @@ import vision_unlearning.benchmarks.u_care.configuration as cfg
 import vision_unlearning.benchmarks.u_care.generated_dataset as generated_dataset_mod
 import vision_unlearning.benchmarks.u_care.metadata as metadata_mod
 import vision_unlearning.benchmarks.u_care.result_templates as result_templates_mod
+import vision_unlearning.benchmarks.u_care.stage4_contract as stage4_contract_mod
 from vision_unlearning.benchmarks.u_care.pipeline_06_compute_interference_per_pair import (
     receiver_image_filenames,
 )
@@ -260,3 +261,42 @@ class TestResultTemplateBenchmarkSummary:
     def test_remote_path_names_the_parameters(self) -> None:
         rt = result_templates_mod.ResultTemplateBenchmarkSummary(unlearning_algorithm_list=["uce", "esd"], domain="style")
         assert rt._get_data_path_remote() == "results/BenchmarkSummary/sd_style50_unlearncanvas_uce-esd_style.json"
+
+
+class TestStage4Contract:
+    def test_stage4_contract_constants(self) -> None:
+        assert cfg.ANSWER_SET_SEEDS == [188, 288, 588, 688, 888]
+        assert cfg.PUBLISHED_UCE_FID == 182.01
+        assert cfg.FID_ABSOLUTE_TOLERANCE == 1.0
+        assert cfg.MATRIX_METRIC == "accuracy"
+        assert cfg.STORAGE_SCOPE == "full UCE-unlearned UNet weights"
+        assert stage4_contract_mod.ANSWER_SET_SEEDS == (188, 288, 588, 688, 888)
+
+    def test_stage4_fid_record_keeps_seed_values_and_combined_value(self) -> None:
+        record = stage4_contract_mod.FIDPerEmitterRecord(
+            method="uce",
+            emitter="Van_Gogh",
+            seed_values={188: 180.0, 288: 181.0, 588: 182.0, 688: 183.0, 888: 184.0},
+            combining_5_seeds=182.5,
+            averaging_5_seeds=182.0,
+        )
+        assert record.combining_5_seeds == 182.5
+        assert record.averaging_5_seeds == 182.0
+        assert record.seed_values[188] == 180.0
+        assert record.protocol_version == "issue.md-v1"
+
+    def test_stage4_output_schemas_preserve_shapes_and_missing_values(self) -> None:
+        assert stage4_contract_mod.MATRIX_OUTPUT_SCHEMA["shape"] == "70 emitter rows x 71 receiver columns"
+        assert stage4_contract_mod.MATRIX_OUTPUT_SCHEMA["metric"] == "accuracy"
+        assert stage4_contract_mod.MATRIX_OUTPUT_SCHEMA["missing_value"] is None
+        assert stage4_contract_mod.TABLE2_OUTPUT_SCHEMA["domains"] == ["style", "object"]
+        assert stage4_contract_mod.BASELINE_CONTRACT["50_unlearnable_styles_mean"] == 98.58
+        assert stage4_contract_mod.BASELINE_CONTRACT["all_51_style_receivers_mean"] == 96.69
+
+    def test_stage4_me_registry_contains_new_contract_metrics(self) -> None:
+        assert "FID combining 5 seeds" in cfg.ME_REGISTRY
+        assert "FID averaging 5 seeds" in cfg.ME_REGISTRY
+        assert "Mean runtime seconds" in cfg.ME_REGISTRY
+        assert "Total runtime seconds" in cfg.ME_REGISTRY
+        assert "Median runtime seconds" in cfg.ME_REGISTRY
+        assert "Storage GB" in cfg.ME_REGISTRY

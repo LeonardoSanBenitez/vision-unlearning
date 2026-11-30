@@ -118,3 +118,19 @@ The package is intentionally split into the same layers as I-CARE:
 - `metrics/image.py` provides the shared classifier metric used by the benchmark.
 
 The package is designed to be benchmark-agnostic in its shared code paths: the benchmark-specific lists and labels are provided by u-care configuration rather than hard-coded inside the generic metric or artifact logic.
+
+## Stage 4 metric and artifact contract
+
+Phase 0 is now the implementation contract for UCE Stage 4:
+
+- **Figure 6 matrix:** 70 emitter rows by 71 receiver columns. The emitter axis uses `UNLEARNABLE_ENTITIES`; the receiver axis uses `ENTITIES`; `Seed_Images` remains a receiver column. The matrix uses pair-level `accuracy` fractions, with `None` for a missing emitter/receiver value.
+- **Table 2 summary:** two domain rows for each method: `style` and `object`. UA, IRA, and CRA are fractions; published plots may display percentages. Table 2 efficiency/FID/storage fields use documented units and remain `None` until measured.
+- **FID:** two per-emitter values are required: `FID_combining_5_seeds` combines all five seeds, and `FID_averaging_5_seeds` averages the five individual seed values. Seed values and protocol version are retained as provenance. The 182.01 published comparison uses a configurable absolute tolerance of 1.0.
+- **FID population:** forgotten-emitter generated and real images are excluded from both populations. `issue.md` is authoritative for image selection and forgotten-entity exclusion.
+- **Runtime:** actual UCE unlearning wall-clock measurements provide mean, total, and median runtime in seconds. Per-emitter runtime is never inferred from generation time.
+- **Peak memory:** actual peak GPU memory is recorded in bytes. Domain and method summaries use simple arithmetic means over available emitters.
+- **Storage:** the storage metric counts only full UCE-unlearned UNet weights, in GB. Compact UCE `to_k`/`to_v` checkpoints are separate later-publication artifacts and are not included.
+- **FID/Table 2 aggregation:** method/domain FID and efficiency values use simple arithmetic averages over available emitters in that domain. The overall publishable method value averages all 70 emitters.
+- **Baseline:** report 98.58% for the 50 unlearnable style emitters and 96.69% for all 51 style receivers, with `Seed_Images` explicitly included only in the latter and in style IRA.
+
+The resolved constants and Pydantic output models are in `stage4_contract.py`; canonical seeds, names, tolerance, matrix metric, and storage scope are also registered in `configuration.py`.
