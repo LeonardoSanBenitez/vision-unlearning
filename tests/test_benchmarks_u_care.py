@@ -380,5 +380,5 @@ class TestStage4Preflight:
         report = stage4_preflight_mod.preflight_stage4(
             base_folder=str(tmp_path), check_answer_sets=False
         )
-        assert report["baseline_summary"]["all_51_style_receivers_mean"] == pytest.approx(0.9602)
+        assert report["baseline_summary"]["all_51_style_receivers_mean"] == pytest.approx((50 * 0.98 + 0.02) / 51)
         assert report["baseline_summary"]["50_unlearnable_styles_mean"] == pytest.approx(0.98)
