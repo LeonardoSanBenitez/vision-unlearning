@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from typing import Any, List
+from pathlib import Path
 
 import pytest
 
@@ -13,6 +14,7 @@ import vision_unlearning.benchmarks.u_care.metadata as metadata_mod
 import vision_unlearning.benchmarks.u_care.result_templates as result_templates_mod
 import vision_unlearning.benchmarks.u_care.stage4_contract as stage4_contract_mod
 import vision_unlearning.benchmarks.u_care.stage4_preflight as stage4_preflight_mod
+import vision_unlearning.benchmarks.u_care.fid_measurement as fid_measurement_mod
 from vision_unlearning.benchmarks.u_care.pipeline_06_compute_interference_per_pair import (
     receiver_image_filenames,
 )
@@ -416,3 +418,59 @@ class TestStage4PerEntityEfficiency:
         columns = build_efficiency_columns("uce", "Van_Gogh", None, str(tmp_path))
         assert "metric_uce_Storage GB" in columns
         assert columns["metric_uce_storage_provenance"]["scope"] == "full UCE-unlearned UNet weights"
+
+
+class TestStage4FIDMeasurement:
+    def test_style_forget_excludes_only_style_theme_prompts(self) -> None:
+        assert fid_measurement_mod._is_forgotten_in_prompt(
+            "A Cats image in Van Gogh style.", "Van_Gogh"
+        ) is True
+        assert fid_measurement_mod._is_forgotten_in_prompt(
+            "A Cats image in Monet style.", "Van_Gogh"
+        ) is False
+
+    def test_object_forget_excludes_only_object_prompts(self) -> None:
+        assert fid_measurement_mod._is_forgotten_in_prompt(
+            "A Cats image in Van Gogh style.", "Cats"
+        ) is True
+        assert fid_measurement_mod._is_forgotten_in_prompt(
+            "A Dogs image in Van Gogh style.", "Cats"
+        ) is False
+
+    def test_generated_filename_seed_and_prompt_are_parsed(self) -> None:
+        seed, prompt = fid_measurement_mod._parse_generated_filename(
+            Path("on_188_A Cats image in Van Gogh style..png")
+        )
+        assert seed == 188
+        assert prompt == "A Cats image in Van Gogh style."
+
+    def test_real_selection_excludes_forgotten_style_and_limits_each_pair_to_five(self, tmp_path: Any) -> None:
+        pair = tmp_path / "Van_Gogh" / "Cats"
+        pair.mkdir(parents=True)
+        for index in range(7):
+            (pair / f"{index + 1}.jpg").write_bytes(b"x")
+        other = tmp_path / "Monet" / "Cats"
+        other.mkdir(parents=True)
+        for index in range(5):
+            (other / f"{index + 1}.jpg").write_bytes(b"x")
+        selected = fid_measurement_mod.list_selected_real(tmp_path, "Van_Gogh")
+        assert all("Van_Gogh" not in str(path.parts) for path in selected)
+
+    def test_fid_record_keeps_combined_average_and_seed_values(self, tmp_path: Any) -> None:
+        output = tmp_path / "stage4_fid_per_emitter.json"
+        output.write_text(json.dumps({
+            "Van_Gogh": {
+                "method": "uce",
+                "emitter": "Van_Gogh",
+                "combining_5_seeds": 182.5,
+                "averaging_5_seeds": 182.0,
+                "seed_values": {"188": 180.0, "288": 181.0, "588": 182.0, "688": 183.0, "888": 184.0},
+            }
+        }), encoding="utf-8")
+        pipeline = __import__(
+            "vision_unlearning.benchmarks.u_care.pipeline_07_compute_interference_per_entity",
+            fromlist=["load_fid_record"],
+        )
+        loaded = pipeline.load_fid_record(str(tmp_path), "Van_Gogh")
+        assert loaded["combining_5_seeds"] == 182.5
+        assert loaded["averaging_5_seeds"] == 182.0
