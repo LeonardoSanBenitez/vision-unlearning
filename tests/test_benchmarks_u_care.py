@@ -18,6 +18,8 @@ from vision_unlearning.benchmarks.u_care.pipeline_06_compute_interference_per_pa
 )
 from vision_unlearning.benchmarks.u_care.pipeline_07_compute_interference_per_entity import (
     aggregate_entity_metrics,
+    build_efficiency_columns,
+    full_unet_storage_gb,
 )
 from vision_unlearning.benchmarks.u_care.pipeline_03_unlearn_model import (
     build_uce_command,
@@ -382,3 +384,35 @@ class TestStage4Preflight:
         )
         assert report["baseline_summary"]["all_51_style_receivers_mean"] == pytest.approx((50 * 0.98 + 0.02) / 51)
         assert report["baseline_summary"]["50_unlearnable_styles_mean"] == pytest.approx(0.98)
+
+
+class TestStage4PerEntityEfficiency:
+    def test_missing_efficiency_values_stay_missing(self) -> None:
+        columns = build_efficiency_columns("uce", "Van_Gogh", None, None)
+        assert "metric_uce_Runtime seconds" not in columns
+        assert "metric_uce_Peak memory bytes" not in columns
+        assert "metric_uce_storage_provenance" not in columns
+
+    def test_efficiency_json_is_attached_with_provenance(self, tmp_path: Any) -> None:
+        efficiency = tmp_path / "Van_Gogh_uce_efficiency.json"
+        efficiency.write_text(json.dumps({
+            "runtime_seconds": 12.5,
+            "peak_memory_bytes": 1024,
+            "measurement_source": "test",
+        }), encoding="utf-8")
+        columns = build_efficiency_columns("uce", "Van_Gogh", str(tmp_path), None)
+        assert columns["metric_uce_Runtime seconds"] == 12.5
+        assert columns["metric_uce_Peak memory bytes"] == 1024
+        assert columns["metric_uce_efficiency_provenance"]["measurement_source"] == "test"
+
+    def test_full_unet_storage_uses_gib_and_not_compact_checkpoint(self, tmp_path: Any) -> None:
+        folder = tmp_path / "Van_Gogh_uce_sd_style50"
+        folder.mkdir()
+        checkpoint = folder / "unet_state_dict.pth"
+        checkpoint.write_bytes(b"x" * 1024)
+        (folder / "to_k.pth").write_bytes(b"x" * 1024)
+        assert full_unet_storage_gb(str(tmp_path), "Van_Gogh") == pytest.approx(1024 / (1024 ** 3))
+
+        columns = build_efficiency_columns("uce", "Van_Gogh", None, str(tmp_path))
+        assert "metric_uce_Storage GB" in columns
+        assert columns["metric_uce_storage_provenance"]["scope"] == "full UCE-unlearned UNet weights"

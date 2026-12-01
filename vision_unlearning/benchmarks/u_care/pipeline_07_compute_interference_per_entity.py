@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import statistics
 from pathlib import Path
 from typing import Dict, List, Mapping, Optional
 
@@ -50,6 +52,8 @@ def build_per_entity_rows(
     pair_results: Mapping[str, Mapping[str, Mapping[str, float]]],
     method: cfg.type_unlearning_algorithm,
     metadata: Optional[List[Dict[str, object]]] = None,
+    efficiency_root: Optional[str] = None,
+    model_output_root: Optional[str] = None,
 ) -> List[Dict[str, object]]:
     """Build one metadata row per available emitter."""
     metadata_by_name = {row["name"]: row for row in (metadata or [])}
@@ -66,6 +70,7 @@ def build_per_entity_rows(
         aggregates = aggregate_entity_metrics(emitter, pair_results[emitter])
         for metric_name, value in aggregates.items():
             row[f"metric_{method}_{metric_name}"] = value
+        row.update(build_efficiency_columns(method, emitter, efficiency_root, model_output_root))
         rows.append(row)
     return rows
 
@@ -76,6 +81,8 @@ def compute_from_artifacts(
     upload_to_hf: bool = False,
     hf_token: Optional[str] = None,
     hf_repo_id: str = cfg.U_CARE_REMOTE_REPOSITORY_NAME,
+    efficiency_root: Optional[str] = None,
+    model_output_root: Optional[str] = None,
 ) -> List[Dict[str, object]]:
     """Read available per-pair artifacts and write the per-entity artifact."""
     metadata = EntityMetadata(base_folder=base_folder).compute()
@@ -86,7 +93,13 @@ def compute_from_artifacts(
         )
         if artifact.exists():
             pair_results[emitter] = artifact.compute()
-    rows = build_per_entity_rows(pair_results, method, metadata)
+    rows = build_per_entity_rows(
+        pair_results,
+        method,
+        metadata,
+        efficiency_root=efficiency_root,
+        model_output_root=model_output_root,
+    )
     path = Path(base_folder) / "interference_per_entity_sd_style50.json"
     print(f"for artifact of {emitter}: {path}: rows are  {rows}")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -105,6 +118,86 @@ def compute_from_artifacts(
     return rows
 
 
+GIB = 1024 ** 3
+
+
+def load_efficiency_record(efficiency_root: Optional[str], emitter: str) -> Dict[str, object]:
+    """Load an explicitly measured efficiency record; never synthesize a missing value."""
+    if not efficiency_root:
+        return {}
+    root = Path(efficiency_root)
+    candidates = (
+        root / f"{emitter}_uce_efficiency.json",
+        root / emitter / "uce_efficiency.json",
+        root / f"{emitter}_model_stats.txt",
+        root / emitter / "model_stats.txt",
+    )
+    for path in candidates:
+        if not path.is_file():
+            continue
+        if path.suffix == ".json":
+            with path.open("r", encoding="utf-8") as handle:
+                data = json.load(handle)
+            return data if isinstance(data, dict) else {}
+        text = path.read_text(encoding="utf-8")
+        record: Dict[str, object] = {}
+        runtime_match = re.search(r"Runtime(?: training)? \(s\):\s*([0-9.]+)", text)
+        total_match = re.search(r"(?:Total training time|runtime_total_seconds)[^0-9]*([0-9.]+)", text, re.IGNORECASE)
+        memory_bytes_match = re.search(r"Peak GPU memory usage \(Bytes\):\s*([0-9]+)", text)
+        memory_gb_match = re.search(r"Peak GPU memory usage \(GB\):\s*([0-9.]+)", text)
+        if runtime_match:
+            record["runtime_seconds"] = float(runtime_match.group(1))
+        if total_match:
+            record["total_runtime_seconds"] = float(total_match.group(1))
+        if memory_bytes_match:
+            record["peak_memory_bytes"] = int(memory_bytes_match.group(1))
+        elif memory_gb_match:
+            record["peak_memory_bytes"] = int(float(memory_gb_match.group(1)) * GIB)
+        if record:
+            record["measurement_source"] = str(path)
+        return record
+    return {}
+
+
+def full_unet_storage_gb(model_output_root: Optional[str], emitter: str) -> Optional[float]:
+    """Measure the on-disk full UCE UNet state dict only; compact checkpoints are excluded."""
+    if not model_output_root:
+        return None
+    model_folder = Path(model_output_root) / f"{emitter}_uce_sd_style50"
+    state_dict = model_folder / "unet_state_dict.pth"
+    if not state_dict.is_file():
+        return None
+    return state_dict.stat().st_size / GIB
+
+
+def build_efficiency_columns(
+    method: cfg.type_unlearning_algorithm,
+    emitter: str,
+    efficiency_root: Optional[str],
+    model_output_root: Optional[str],
+) -> Dict[str, object]:
+    record = load_efficiency_record(efficiency_root, emitter)
+    columns: Dict[str, object] = {}
+    runtime = record.get("runtime_seconds")
+    if runtime is not None:
+        columns[f"metric_{method}_Runtime seconds"] = float(runtime)
+    peak_memory = record.get("peak_memory_bytes")
+    if peak_memory is not None:
+        columns[f"metric_{method}_Peak memory bytes"] = int(peak_memory)
+    storage = full_unet_storage_gb(model_output_root, emitter)
+    if storage is not None:
+        columns[f"metric_{method}_Storage GB"] = storage
+    if record:
+        columns[f"metric_{method}_efficiency_provenance"] = dict(record)
+    if model_output_root:
+        columns[f"metric_{method}_storage_provenance"] = {
+            "scope": cfg.STORAGE_SCOPE,
+            "unit": cfg.STORAGE_UNIT,
+            "source": str(Path(model_output_root) / f"{emitter}_uce_sd_style50" / "unet_state_dict.pth"),
+        }
+    return columns
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--method", choices=list(cfg.ALGORITHM_REGISTRY), required=True)
@@ -112,6 +205,8 @@ def main() -> None:
     parser.add_argument("--upload-to-hf", action="store_true")
     parser.add_argument("--hf-token", default=os.getenv("HF_TOKEN"))
     parser.add_argument("--hf-repo-id", default=cfg.U_CARE_REMOTE_REPOSITORY_NAME)
+    parser.add_argument("--efficiency-root", default=os.getenv("UCE_EFFICIENCY_ROOT"))
+    parser.add_argument("--model-output-root", default=os.getenv("UCE_MODEL_OUTPUT_ROOT"))
     args = parser.parse_args()
     print("unlearnable entities: ",cfg.UNLEARNABLE_ENTITIES)
     compute_from_artifacts(
@@ -120,6 +215,8 @@ def main() -> None:
         upload_to_hf=args.upload_to_hf,
         hf_token=args.hf_token,
         hf_repo_id=args.hf_repo_id,
+        efficiency_root=args.efficiency_root,
+        model_output_root=args.model_output_root,
     )
 
 

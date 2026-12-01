@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import os
+import json
+import time
 import shutil
 import subprocess
 import sys
@@ -106,12 +108,27 @@ def run_uce(
                 [upstream_workdir, *filter(None, python_paths)]
             )
 
+    started = time.perf_counter()
     subprocess.run(
         command,
         cwd=working_directory,
         check=True,
         env=environment,
     )
+    elapsed = time.perf_counter() - started
+    efficiency_record: dict[str, object] = {
+        "runtime_seconds": elapsed,
+        "measurement_source": "pipeline_03_unlearn_model subprocess wall clock",
+        "method": "uce",
+        "emitter": emitter,
+    }
+    peak_memory = os.getenv("UCE_PEAK_MEMORY_BYTES")
+    if peak_memory:
+        efficiency_record["peak_memory_bytes"] = int(peak_memory)
+        efficiency_record["peak_memory_source"] = os.getenv("UCE_PEAK_MEMORY_SOURCE", "external measurement")
+    efficiency_path = output_path / f"{emitter}_uce_efficiency.json"
+    with efficiency_path.open("w", encoding="utf-8") as handle:
+        json.dump(efficiency_record, handle, indent=2)
     return _find_upstream_output(output_path, emitter)
 
 

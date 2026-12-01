@@ -10,10 +10,10 @@ if [[ -d "$SCRIPT_DIR/vision-unlearning/vision_unlearning/benchmarks/u_care" ]];
   WORKSPACE_DIR="$SCRIPT_DIR"
   PYTHON_PACKAGE_ROOT="$WORKSPACE_DIR/vision-unlearning"
   PIPELINE_DIR="$PYTHON_PACKAGE_ROOT/vision_unlearning/benchmarks/u_care"
-elif [[ -d "$SCRIPT_DIR/vision_unlearning/benchmarks/u_care" ]]; then
+elif [[ -d "$SCRIPT_DIR/vision_un_learning/benchmarks/u_care" ]]; then
   WORKSPACE_DIR="$SCRIPT_DIR"
   PYTHON_PACKAGE_ROOT="$WORKSPACE_DIR"
-  PIPELINE_DIR="$PYTHON_PACKAGE_ROOT/vision_unlearning/benchmarks/u_care"
+  PIPELINE_DIR="$PYTHON_PACKAGE_ROOT/vision_un_learning/benchmarks/u_care"
 else
   echo "Could not locate vision_unlearning/benchmarks/u_care relative to $SCRIPT_DIR" >&2
   exit 1
@@ -50,6 +50,11 @@ for required_path in \
 done
 
 mkdir -p "$ALL_SEED_RESULTS"
+RUNTIME_REPORT="${UCE_RUNTIME_REPORT:-$ALL_SEED_RESULTS/stage4_runtime_metrics.txt}"
+printf 'Stage 4 UCE runtime and GPU-memory report\n' > "$RUNTIME_REPORT"
+printf 'seeds=%s\n' "${SEEDS[*]}" >> "$RUNTIME_REPORT"
+printf 'scope=stage4_evaluation_commands\n' >> "$RUNTIME_REPORT"
+
 if [[ -e "$ALL_SEED_RESULTS/accuracies_original.json" ]] || \
    compgen -G "$ALL_SEED_RESULTS/interferences_caused_by_*_uce_sd_style50.json" > /dev/null; then
   echo "Five-seed results already exist under $ALL_SEED_RESULTS." >&2
@@ -92,7 +97,42 @@ run_command() {
     printf ' %q' "$@"
     printf '\n'
   else
+    local start_ns end_ns elapsed peak_mib=""
+    local poll_file="$(mktemp)"
+    start_ns=$(date +%s%N)
+
+    if command -v nvidia-smi >/dev/null 2>&1; then
+      (
+        peak=0
+        while [[ -e "$poll_file.running" ]]; do
+          used=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | awk 'BEGIN{m=0} {if ($1+0>m) m=$1+0} END{print m}')
+          [[ -n "$used" ]] || used=0
+          if (( used > peak )); then peak=$used; fi
+          printf '%s' "$peak" > "$poll_file"
+          sleep 1
+        done
+      ) &
+      poll_pid=$!
+      : > "$poll_file.running"
+    fi
+
     "$@"
+    status=$?
+
+    if [[ -n "${poll_pid:-}" ]]; then
+      rm -f "$poll_file.running"
+      wait "$poll_pid" 2>/dev/null || true
+      peak_mib=$(cat "$poll_file" 2>/dev/null || true)
+      unset poll_pid
+    fi
+    rm -f "$poll_file"
+
+    end_ns=$(date +%s%N)
+    elapsed=$(awk -v start="$start_ns" -v end="$end_ns" 'BEGIN {printf "%.6f", (end-start)/1000000000}')
+    printf 'runtime_seconds=%s observed_peak_gpu_memory_mib=%s command=' "$elapsed" "${peak_mib:-unavailable}" >> "$RUNTIME_REPORT"
+    printf ' %q' "$@" >> "$RUNTIME_REPORT"
+    printf '\n' >> "$RUNTIME_REPORT"
+    return "$status"
   fi
 }
 
@@ -154,6 +194,33 @@ echo "Aggregating five-seed per-entity metrics"
 run_command env "PYTHONPATH=$PYTHON_PACKAGE_ROOT" python3 \
   "$PIPELINE_DIR/pipeline_07_compute_interference_per_entity.py" \
   --method uce \
-  --base-folder "$ALL_SEED_RESULTS"
+  --base-folder "$ALL_SEED_RESULTS" \
+  --efficiency-root "${UCE_EFFICIENCY_ROOT:-$MODEL_OUTPUT}" \
+  --model-output-root "$MODEL_OUTPUT"
+
+python3 - "$RUNTIME_REPORT" <<'PY'
+import statistics
+import sys
+
+report_path = sys.argv[1]
+runtimes = []
+peaks = []
+with open(report_path, "r", encoding="utf-8") as handle:
+    for line in handle:
+        if not line.startswith("runtime_seconds="):
+            continue
+        prefix = line.split(" command=", 1)[0]
+        fields = dict(part.split("=", 1) for part in prefix.split())
+        runtimes.append(float(fields["runtime_seconds"]))
+        peak = fields.get("observed_peak_gpu_memory_mib")
+        if peak and peak != "unavailable":
+            peaks.append(float(peak))
+with open(report_path, "a", encoding="utf-8") as handle:
+    handle.write("\nStage 4 command runtime summary\n")
+    handle.write(f"mean_runtime_seconds={statistics.fmean(runtimes) if runtimes else 'unavailable'}\n")
+    handle.write(f"total_runtime_seconds={sum(runtimes) if runtimes else 'unavailable'}\n")
+    handle.write(f"median_runtime_seconds={statistics.median(runtimes) if runtimes else 'unavailable'}\n")
+    handle.write(f"observed_peak_gpu_memory_mib={max(peaks) if peaks else 'unavailable'}\n")
+PY
 
 echo "Five-seed UCE artifacts written to $ALL_SEED_RESULTS"
