@@ -8,6 +8,7 @@ import time
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import List, Optional
 
@@ -108,6 +109,14 @@ def run_uce(
                 [upstream_workdir, *filter(None, python_paths)]
             )
 
+    stop_event = threading.Event()
+    memory_samples: list[int] = []
+
+    def poll_memory() -> None:
+        memory_samples.extend(sample_peak_gpu_memory_mib(stop_event))
+
+    poll_thread = threading.Thread(target=poll_memory, daemon=True)
+    poll_thread.start()
     started = time.perf_counter()
     subprocess.run(
         command,
@@ -116,6 +125,9 @@ def run_uce(
         env=environment,
     )
     elapsed = time.perf_counter() - started
+    stop_event.set()
+    poll_thread.join(timeout=2.0)
+
     efficiency_record: dict[str, object] = {
         "runtime_seconds": elapsed,
         "measurement_source": "pipeline_03_unlearn_model subprocess wall clock",
@@ -123,9 +135,19 @@ def run_uce(
         "emitter": emitter,
     }
     peak_memory = os.getenv("UCE_PEAK_MEMORY_BYTES")
+    if memory_samples:
+        peak_memory_mib = max(memory_samples)
+        efficiency_record["peak_memory_mib"] = peak_memory_mib
+        efficiency_record["memory_sample_count"] = len(memory_samples)
+        if peak_memory is None:
+            peak_memory = str(peak_memory_mib * 1024 * 1024)
+            efficiency_record["peak_memory_source"] = "nvidia-smi polling during subprocess"
     if peak_memory:
         efficiency_record["peak_memory_bytes"] = int(peak_memory)
-        efficiency_record["peak_memory_source"] = os.getenv("UCE_PEAK_MEMORY_SOURCE", "external measurement")
+        if os.getenv("UCE_PEAK_MEMORY_SOURCE"):
+            efficiency_record["peak_memory_source"] = os.getenv("UCE_PEAK_MEMORY_SOURCE")
+        elif not memory_samples:
+            efficiency_record["peak_memory_source"] = "external measurement"
     efficiency_path = output_path / f"{emitter}_uce_efficiency.json"
     with efficiency_path.open("w", encoding="utf-8") as handle:
         json.dump(efficiency_record, handle, indent=2)
@@ -140,6 +162,28 @@ def materialize_expected_model_path(state_dict_path: str, expected_folder: str) 
     target = destination / "unet_state_dict.pth"
     shutil.copy2(source, target)
     return target
+
+
+def sample_peak_gpu_memory_mib(stop_event: threading.Event) -> list[int]:
+    """Best-effort nvidia-smi polling; an unavailable tool produces an empty list."""
+    nvidia_smi = shutil.which("nvidia-smi")
+    if nvidia_smi is None:
+        return []
+    observed: list[int] = []
+    while not stop_event.is_set():
+        try:
+            completed = subprocess.run(
+                [nvidia_smi, "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            values = [int(line.strip()) for line in completed.stdout.splitlines() if line.strip().isdigit()]
+            observed.extend(values)
+        except (OSError, ValueError):
+            pass
+        stop_event.wait(0.25)
+    return observed
 
 
 def main() -> None:

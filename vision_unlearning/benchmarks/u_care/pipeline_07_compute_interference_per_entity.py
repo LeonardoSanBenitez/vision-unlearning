@@ -178,7 +178,7 @@ def build_efficiency_columns(
     emitter: str,
     efficiency_root: Optional[str],
     model_output_root: Optional[str],
-    fid_output_root: Optional[str],
+    fid_output_root: Optional[str] = None,
 ) -> Dict[str, object]:
     record = load_efficiency_record(efficiency_root, emitter)
     columns: Dict[str, object] = {}
