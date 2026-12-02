@@ -234,10 +234,6 @@ def main() -> None:
     )
 
 
-if __name__ == "__main__":
-    main()
-
-
 def load_fid_record(fid_output_root: Optional[str], emitter: str) -> Dict[str, object]:
     """Load explicit FID measurement provenance; never substitute an estimate."""
     if not fid_output_root:
@@ -259,3 +255,7 @@ def load_fid_record(fid_output_root: Optional[str], emitter: str) -> Dict[str, o
             if data.get("emitter") == emitter:
                 return data
     return {}
+
+
+if __name__ == "__main__":
+    main()
